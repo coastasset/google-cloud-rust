@@ -15,7 +15,9 @@
 #![allow(dead_code)] // TODO(#3239): Remove once used in http.rs
 
 use crate::options::InstrumentationClientInfo;
+use gax::error::rpc::Code;
 use gax::options::RequestOptions;
+use http::StatusCode;
 use opentelemetry_semantic_conventions::{attribute as otel_attr, trace as otel_trace};
 use tracing::{Span, field};
 
@@ -53,6 +55,10 @@ const KEY_GCP_CLIENT_REPO: &str = "gcp.client.repo";
 ///
 /// Example: google-cloud-storage
 const KEY_GCP_CLIENT_ARTIFACT: &str = "gcp.client.artifact";
+/// The string representation of the gRPC status code.
+///
+/// Example: OK, CANCELLED, UNKNOWN
+const KEY_GRPC_STATUS: &str = "grpc.status";
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum OtelStatus {
@@ -67,6 +73,105 @@ impl OtelStatus {
             OtelStatus::Unset => "Unset",
             OtelStatus::Ok => "Ok",
             OtelStatus::Error => "Error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ErrorType {
+    HttpError {
+        code: StatusCode,
+        reason: Option<String>,
+    },
+    GrpcError {
+        code: Code,
+        reason: Option<String>,
+    },
+    ClientTimeout,
+    ClientConnectionError,
+    ClientRequestError,
+    ClientRequestBodyError,
+    ClientResponseDecodeError,
+    ClientRedirectError,
+    ClientAuthenticationError,
+    Internal,
+}
+
+impl ErrorType {
+
+    pub(crate) fn from_reqwest_error(err: &reqwest::Error) -> Self {
+        match err {
+            e if e.is_timeout() => ErrorType::ClientTimeout,
+            e if e.is_connect() => ErrorType::ClientConnectionError,
+            e if e.is_request() => ErrorType::ClientRequestError,
+            e if e.is_body() => ErrorType::ClientRequestBodyError,
+            e if e.is_decode() => ErrorType::ClientResponseDecodeError,
+            e if e.is_redirect() => ErrorType::ClientRedirectError,
+            _ => ErrorType::Internal,
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            ErrorType::HttpError {
+                reason: Some(r), ..
+            } => r.as_str(),
+            ErrorType::HttpError { code, .. } => code.as_str(),
+            ErrorType::GrpcError {
+                reason: Some(r), ..
+            } => r.as_str(),
+            ErrorType::GrpcError { code, .. } => code.name(),
+            ErrorType::ClientTimeout => "CLIENT_TIMEOUT",
+            ErrorType::ClientConnectionError => "CLIENT_CONNECTION_ERROR",
+            ErrorType::ClientRequestError => "CLIENT_REQUEST_ERROR",
+            ErrorType::ClientRequestBodyError => "CLIENT_REQUEST_BODY_ERROR",
+            ErrorType::ClientResponseDecodeError => "CLIENT_RESPONSE_DECODE_ERROR",
+            ErrorType::ClientRedirectError => "CLIENT_REDIRECT_ERROR",
+            ErrorType::ClientAuthenticationError => "CLIENT_AUTHENTICATION_ERROR",
+            ErrorType::Internal => "INTERNAL",
+        }
+    }
+
+    pub(crate) fn grpc_code(&self) -> Code {
+        match self {
+            ErrorType::HttpError { code, .. } => match code.as_u16() {
+                200 => Code::Ok,
+                400 => Code::InvalidArgument,
+                401 => Code::Unauthenticated,
+                403 => Code::PermissionDenied,
+                404 => Code::NotFound,
+                409 => Code::Aborted,
+                429 => Code::ResourceExhausted,
+                499 => Code::Cancelled,
+                500 => Code::Unknown,
+                501 => Code::Unimplemented,
+                503 => Code::Unavailable,
+                504 => Code::DeadlineExceeded,
+                _ if code.is_success() => Code::Ok,
+                _ if code.is_client_error() => Code::FailedPrecondition,
+                _ if code.is_server_error() => Code::Internal,
+                _ => Code::Unknown,
+            },
+            ErrorType::GrpcError { code, .. } => *code,
+            ErrorType::ClientTimeout => Code::DeadlineExceeded,
+            ErrorType::ClientConnectionError => Code::Unavailable,
+            ErrorType::ClientRequestError => Code::InvalidArgument,
+            ErrorType::ClientRequestBodyError => Code::InvalidArgument,
+            ErrorType::ClientResponseDecodeError => Code::Internal,
+            ErrorType::ClientRedirectError => Code::Aborted,
+            ErrorType::ClientAuthenticationError => Code::Unauthenticated,
+            ErrorType::Internal => Code::Internal,
+        }
+    }
+
+    pub(crate) fn grpc_status(&self) -> String {
+        self.grpc_code().name().to_string()
+    }
+
+    pub(crate) fn http_code(&self) -> Option<u16> {
+        match self {
+            ErrorType::HttpError { code, .. } => Some(code.as_u16()),
+            _ => None,
         }
     }
 }
@@ -129,15 +234,8 @@ pub(crate) struct HttpSpanInfo {
     /// Example: myservice.googleapis.com
     url_domain: Option<String>,
 
-    /// The numeric HTTP response status code.
-    ///
-    /// Examples: 200, 404, 500
-    http_response_status_code: Option<i64>,
-    /// A low-cardinality classification of the error.
-    ///
-    /// For HTTP status codes >= 400, this is the status code as a string.
-    /// For network errors, use a short identifier like TIMEOUT, CONNECTION_ERROR.
-    error_type: Option<String>,
+    /// Details of the error, if one occurred.
+    error_type: Option<ErrorType>,
     /// The ordinal number of times this request has been resent.
     ///
     /// None for the first attempt.
@@ -206,7 +304,6 @@ impl HttpSpanInfo {
             url_scheme: Some(url.scheme().to_string()),
             url_template,
             url_domain,
-            http_response_status_code: None,
             error_type: None,
             http_request_resend_count,
             gcp_client_service,
@@ -226,23 +323,21 @@ impl HttpSpanInfo {
     ) {
         match result {
             Ok(response) => {
-                self.http_response_status_code = Some(response.status().as_u16() as i64);
-                if response.status().is_success() {
-                    self.otel_status = OtelStatus::Ok;
-                } else {
+                let status = response.status();
+                // Leave status "Unset" on success.
+                if !status.is_success() {
                     self.otel_status = OtelStatus::Error;
-                    self.error_type = Some(response.status().as_u16().to_string());
+                    // TODO(#3239): Extract ErrorInfo.reason if available
+                    let reason = None; // Placeholder for ErrorInfo extraction
+                    self.error_type = Some(ErrorType::HttpError {
+                        code: status,
+                        reason,
+                    });
                 }
             }
             Err(err) => {
                 self.otel_status = OtelStatus::Error;
-                let name = match err {
-                    e if e.is_timeout() => "TIMEOUT",
-                    e if e.is_connect() => "CONNECTION_ERROR",
-                    e if e.is_request() => "REQUEST_ERROR",
-                    _ => "UNKNOWN",
-                };
-                self.error_type = Some(name.to_string());
+                self.error_type = Some(ErrorType::from_reqwest_error(err));
             }
         }
     }
@@ -269,6 +364,8 @@ impl HttpSpanInfo {
             // Fields to be recorded later
             { KEY_OTEL_STATUS } = self.otel_status.as_str(), // Initial state
             { otel_trace::HTTP_RESPONSE_STATUS_CODE } = field::Empty,
+            { otel_attr::RPC_GRPC_STATUS_CODE } = field::Empty,
+            { KEY_GRPC_STATUS } = field::Empty,
             { otel_trace::ERROR_TYPE } = field::Empty,
         )
     }
@@ -276,11 +373,15 @@ impl HttpSpanInfo {
     /// Records additional attributes to the span based on the response outcome.
     pub(crate) fn record_response_attributes(&self, span: &Span) {
         span.record(KEY_OTEL_STATUS, self.otel_status.as_str());
-        span.record(
-            otel_trace::HTTP_RESPONSE_STATUS_CODE,
-            self.http_response_status_code,
-        );
-        span.record(otel_trace::ERROR_TYPE, self.error_type.as_deref());
+        if let Some(et) = &self.error_type {
+            span.record(
+                otel_trace::HTTP_RESPONSE_STATUS_CODE,
+                et.http_code().map(|c| c as i64),
+            );
+            span.record(otel_attr::RPC_GRPC_STATUS_CODE, et.grpc_code() as i64);
+            span.record(KEY_GRPC_STATUS, et.grpc_status());
+            span.record(otel_trace::ERROR_TYPE, et.as_str());
+        }
     }
 }
 
@@ -395,8 +496,7 @@ mod tests {
             (otel_trace::URL_FULL, "https://example.com/test"),
             (otel_trace::URL_SCHEME, "https"),
             (KEY_GCP_CLIENT_REPO, "googleapis/google-cloud-rust"),
-            (KEY_OTEL_STATUS, "Ok"), // Updated
-            (otel_trace::HTTP_RESPONSE_STATUS_CODE, "200"),
+            (KEY_OTEL_STATUS, "Unset"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -418,9 +518,11 @@ mod tests {
 
         let span = span_info.create_span();
         let _enter = span.enter();
-        // Simulate a timeout error
+
+        // Simulate a timeout error by setting fields directly
         span_info.otel_status = OtelStatus::Error;
-        span_info.error_type = Some("TIMEOUT".to_string());
+        span_info.error_type = Some(ErrorType::ClientTimeout);
+
         span_info.record_response_attributes(&span);
 
         let expected_attributes: HashMap<String, String> = [
@@ -433,8 +535,10 @@ mod tests {
             (otel_trace::URL_FULL, "https://example.com/test"),
             (otel_trace::URL_SCHEME, "https"),
             (KEY_GCP_CLIENT_REPO, "googleapis/google-cloud-rust"),
-            (KEY_OTEL_STATUS, "Error"), // Updated
-            (otel_trace::ERROR_TYPE, "TIMEOUT"),
+            (KEY_OTEL_STATUS, "Error"),             // Updated
+            (otel_attr::RPC_GRPC_STATUS_CODE, "4"), // DEADLINE_EXCEEDED
+            (KEY_GRPC_STATUS, "DEADLINE_EXCEEDED"),
+            (otel_trace::ERROR_TYPE, "CLIENT_TIMEOUT"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -465,7 +569,6 @@ mod tests {
         assert_eq!(span_info.url_scheme, Some("https".to_string()));
         assert_eq!(span_info.url_template, None);
         assert_eq!(span_info.url_domain, None);
-        assert_eq!(span_info.http_response_status_code, None);
         assert_eq!(span_info.error_type, None);
         assert_eq!(span_info.http_request_resend_count, None);
         assert_eq!(span_info.gcp_client_service, None);
@@ -550,8 +653,7 @@ mod tests {
             reqwest::Response::from(http::Response::builder().status(200).body("").unwrap());
         span_info.update_from_response(&Ok(response));
 
-        assert_eq!(span_info.otel_status, OtelStatus::Ok);
-        assert_eq!(span_info.http_response_status_code, Some(200));
+        assert_eq!(span_info.otel_status, OtelStatus::Unset);
         assert_eq!(span_info.error_type, None);
     }
 
@@ -567,8 +669,11 @@ mod tests {
         span_info.update_from_response(&Ok(response));
 
         assert_eq!(span_info.otel_status, OtelStatus::Error);
-        assert_eq!(span_info.http_response_status_code, Some(404));
-        assert_eq!(span_info.error_type, Some("404".to_string()));
+        let expected_error_type = ErrorType::HttpError {
+            code: StatusCode::NOT_FOUND,
+            reason: None,
+        };
+        assert_eq!(span_info.error_type, Some(expected_error_type));
     }
 
     #[test]
@@ -576,5 +681,145 @@ mod tests {
         assert_eq!(OtelStatus::Unset.as_str(), "Unset");
         assert_eq!(OtelStatus::Ok.as_str(), "Ok");
         assert_eq!(OtelStatus::Error.as_str(), "Error");
+    }
+
+    fn http_error(http_code: StatusCode, rpc_code: Code) -> (ErrorType, String, Code, Option<u16>) {
+        (
+            ErrorType::HttpError {
+                code: http_code,
+                reason: None,
+            },
+            http_code.as_str().to_string(),
+            rpc_code,
+            Some(http_code.as_u16()),
+        )
+    }
+
+    fn grpc_error(grpc_code: Code) -> (ErrorType, String, Code, Option<u16>) {
+        (
+            ErrorType::GrpcError {
+                code: grpc_code,
+                reason: None,
+            },
+            grpc_code.name().to_string(),
+            grpc_code,
+            None,
+        )
+    }
+
+    fn client_error(
+        error_type: ErrorType,
+        name: &str,
+        code: Code,
+    ) -> (ErrorType, String, Code, Option<u16>) {
+        (error_type, name.to_string(), code, None)
+    }
+
+    #[test]
+    fn test_error_type_conversions() {
+        // Table of test case tuples.
+        // (error_type: ErrorType, expected_as_str: String, expected_grpc_code: Code, expected_http_code: Option<u16>)
+        let test_cases = vec![
+            http_error(StatusCode::OK, Code::Ok),
+            http_error(StatusCode::BAD_REQUEST, Code::InvalidArgument),
+            http_error(StatusCode::UNAUTHORIZED, Code::Unauthenticated),
+            http_error(StatusCode::FORBIDDEN, Code::PermissionDenied),
+            http_error(StatusCode::NOT_FOUND, Code::NotFound),
+            http_error(StatusCode::CONFLICT, Code::Aborted),
+            http_error(StatusCode::TOO_MANY_REQUESTS, Code::ResourceExhausted),
+            http_error(StatusCode::INTERNAL_SERVER_ERROR, Code::Unknown),
+            http_error(StatusCode::NOT_IMPLEMENTED, Code::Unimplemented),
+            http_error(StatusCode::SERVICE_UNAVAILABLE, Code::Unavailable),
+            http_error(StatusCode::GATEWAY_TIMEOUT, Code::DeadlineExceeded),
+            http_error(StatusCode::IM_A_TEAPOT, Code::FailedPrecondition),
+            http_error(StatusCode::CREATED, Code::Ok),
+            http_error(StatusCode::METHOD_NOT_ALLOWED, Code::FailedPrecondition),
+            http_error(StatusCode::BAD_GATEWAY, Code::Internal),
+            // Client closed request.
+            http_error(StatusCode::from_u16(499).unwrap(), Code::Cancelled),
+            (
+                ErrorType::HttpError {
+                    code: StatusCode::BAD_REQUEST,
+                    reason: Some("REASON".to_string()),
+                },
+                "REASON".to_string(),
+                Code::InvalidArgument,
+                Some(400),
+            ),
+            grpc_error(Code::Unavailable),
+            grpc_error(Code::Unknown),
+            (
+                ErrorType::GrpcError {
+                    code: Code::Unavailable,
+                    reason: Some("REASON".to_string()),
+                },
+                "REASON".to_string(),
+                Code::Unavailable,
+                None,
+            ),
+            client_error(
+                ErrorType::ClientTimeout,
+                "CLIENT_TIMEOUT",
+                Code::DeadlineExceeded,
+            ),
+            client_error(
+                ErrorType::ClientConnectionError,
+                "CLIENT_CONNECTION_ERROR",
+                Code::Unavailable,
+            ),
+            client_error(
+                ErrorType::ClientRequestError,
+                "CLIENT_REQUEST_ERROR",
+                Code::InvalidArgument,
+            ),
+            client_error(
+                ErrorType::ClientRequestBodyError,
+                "CLIENT_REQUEST_BODY_ERROR",
+                Code::InvalidArgument,
+            ),
+            client_error(
+                ErrorType::ClientResponseDecodeError,
+                "CLIENT_RESPONSE_DECODE_ERROR",
+                Code::Internal,
+            ),
+            client_error(
+                ErrorType::ClientRedirectError,
+                "CLIENT_REDIRECT_ERROR",
+                Code::Aborted,
+            ),
+            client_error(
+                ErrorType::ClientAuthenticationError,
+                "CLIENT_AUTHENTICATION_ERROR",
+                Code::Unauthenticated,
+            ),
+            client_error(ErrorType::Internal, "INTERNAL", Code::Internal),
+        ];
+
+        for (error_type, expected_as_str, expected_grpc_code, expected_http_code) in test_cases {
+            assert_eq!(
+                error_type.as_str(),
+                expected_as_str,
+                "expected as_str for {:?}",
+                error_type
+            );
+            assert_eq!(
+                error_type.grpc_code(),
+                expected_grpc_code,
+                "grpc_code for {:?}",
+                error_type
+            );
+            assert_eq!(
+                error_type.grpc_status(),
+                expected_grpc_code.name().to_string(),
+                "grpc_status for {:?}",
+                error_type
+            );
+            assert_eq!(
+                error_type.http_code(),
+                expected_http_code,
+                "http_code for {:?}",
+                error_type
+            );
+        }
     }
 }
