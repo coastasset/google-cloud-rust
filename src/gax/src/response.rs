@@ -242,6 +242,8 @@ impl<T> Response<T> {
 pub struct Parts {
     /// The HTTP headers or the gRPC metadata converted to HTTP headers.
     pub headers: http::HeaderMap<http::HeaderValue>,
+    // Internal field for transport-specific observability data.
+    pub(crate) transport_span_info: Option<internal::TransportSpanInfo>,
 }
 
 impl Parts {
@@ -276,6 +278,74 @@ impl Parts {
     {
         self.headers = v.into();
         self
+    }
+}
+
+#[cfg_attr(not(feature = "_internal-semver"), doc(hidden))]
+pub mod internal {
+    //! This module contains implementation details. It is not part of the
+    //! public API. Types and functions in this module may be changed or removed
+    //! without warnings. Applications should not use any types contained
+    //! within.
+
+    #[derive(Debug, Clone, Default)]
+    pub struct TransportSpanInfo {
+        // OpenTelemetry Semantic Conventions
+        /// The RPC system used.
+        ///
+        /// Examples: "grpc", "http"
+        pub rpc_system: Option<String>,
+        /// The full name of the service.
+        ///
+        /// Examples: "google.cloud.secretmanager.v1.SecretManagerService", "secretmanager.googleapis.com"
+        pub rpc_service: Option<String>,
+        /// The name of the method.
+        ///
+        /// Examples: "AccessSecretVersion", "GET"
+        pub rpc_method: Option<String>,
+        /// The HTTP request method.
+        ///
+        /// Examples: GET, POST, HEAD
+        pub http_request_method: Option<String>,
+        /// The numeric HTTP response status code.
+        ///
+        /// Examples: 200, 404, 500
+        pub http_status_code: Option<u16>,
+        /// The gRPC status code.
+        ///
+        /// See https://github.com/grpc/grpc/blob/master/doc/statuscodes.md
+        /// Examples: 0, 4, 14
+        pub rpc_grpc_status_code: Option<i32>,
+        /// The string representation of the gRPC status code.
+        ///
+        /// Examples: "OK", "DEADLINE_EXCEEDED", "UNAVAILABLE"
+        pub grpc_status: Option<String>,
+        /// The destination host name or IP address.
+        ///
+        /// Examples: myservice.googleapis.com, 10.0.0.1
+        pub server_address: Option<String>,
+        /// The destination port number.
+        ///
+        /// Examples: 443, 8080
+        pub server_port: Option<i32>,
+        /// The low-cardinality template of the absolute path.
+        ///
+        /// Example: /v2/locations/{location}/projects/{project}/
+        pub url_template: Option<String>,
+        /// The nominal domain from the original URL.
+        ///
+        /// Example: myservice.googleapis.com
+        pub url_domain: Option<String>,
+        /// A low-cardinality classification of the error.
+        ///
+        /// Examples: "404", "RATE_LIMIT_EXCEEDED", "CLIENT_TIMEOUT"
+        pub error_type: Option<String>,
+
+        // Custom GCP Attributes
+        /// The primary GCP resource being targeted.
+        ///
+        /// Example: //storage.googleapis.com/b/my-bucket
+        pub gcp_resource_name: Option<String>,
     }
 }
 
