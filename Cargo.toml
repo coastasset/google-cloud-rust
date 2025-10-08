@@ -315,7 +315,7 @@ tokio              = { default-features = false, version = "1" }
 tokio-metrics      = { default-features = false, version = "0.4" }
 tonic              = { default-features = false, version = "0.14.1", features = ["tls-native-roots", "tls-ring"] }
 tonic-prost        = { default-features = false, version = "0.14.1" }
-tonic-prost-build  = { default-features = false, version = "0.14.1" }
+tonic-prost-build  = { default-features = false, version = "0.14.2" }
 tracing            = { default-features = false, version = "0.1", features = ["attributes"] }
 tracing-subscriber = { default-features = false, version = "0.3" }
 url                = { default-features = false, version = "2" }
