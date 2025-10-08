@@ -35,7 +35,7 @@ jobs:
           sudo unzip -x /tmp/protoc.zip
           protoc --version
       - name: Install Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
       - name: Install Dart
         uses: dart-lang/setup-dart@v1
         with:

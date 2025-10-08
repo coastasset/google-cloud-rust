@@ -206,7 +206,7 @@ jobs:
       - name: Display rustc version
         run: rustup show active-toolchain -v
       - name: Setup Go ${{ matrix.go-version }}
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ fromJson(env.GHA_GO_VERSIONS)[matrix.go-version] }}
       - run: |
@@ -287,7 +287,7 @@ jobs:
       - name: Upload user guide
         if: ${{ matrix.rust-version == 'rust:current' }}
         id: deployment
-        uses: actions/upload-pages-artifact@v3 # or specific "vX.X.X" version tag for this action
+        uses: actions/upload-pages-artifact@v4 # or specific "vX.X.X" version tag for this action
         with:
           path: guide/book/
   deploy:
@@ -357,7 +357,7 @@ jobs:
       - name: Display rustc version
         run: rustup show active-toolchain -v
       - name: Setup Go ${{ matrix.go-version }}
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ fromJson(env.GHA_GO_VERSIONS)[matrix.go-version] }}
       - name: Install protoc
