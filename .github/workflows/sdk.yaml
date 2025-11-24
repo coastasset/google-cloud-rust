@@ -35,7 +35,7 @@ jobs:
             rust-version: 'rust:msrv'
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - uses: actions/cache@v4
         with:
           path: |
@@ -66,7 +66,7 @@ jobs:
     env:
       RUSTDOCFLAGS: "-D warnings"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - uses: actions/cache@v4
         with:
           path: |
@@ -160,7 +160,7 @@ jobs:
       matrix:
         rust-version: ['rust:current']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - uses: actions/cache@v4
         with:
           path: |
@@ -190,7 +190,7 @@ jobs:
         rust-version: ['rust:current']
         go-version: ['go:current']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - uses: actions/cache@v4
         with:
           path: |
@@ -206,7 +206,7 @@ jobs:
       - name: Display rustc version
         run: rustup show active-toolchain -v
       - name: Setup Go ${{ matrix.go-version }}
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ fromJson(env.GHA_GO_VERSIONS)[matrix.go-version] }}
       - run: |
@@ -218,12 +218,12 @@ jobs:
       matrix:
         rust-version: ['rust:current']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         with:
           repository: 'protocolbuffers/protobuf'
           ref: '31.x'
           path: 'protobuf'
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         with:
           path: 'main'
       - uses: actions/cache@v4
@@ -260,7 +260,7 @@ jobs:
       matrix:
         rust-version: ['rust:current', 'rust:nightly']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - uses: actions/cache@v4
         with:
           path: |
@@ -287,7 +287,7 @@ jobs:
       - name: Upload user guide
         if: ${{ matrix.rust-version == 'rust:current' }}
         id: deployment
-        uses: actions/upload-pages-artifact@v3 # or specific "vX.X.X" version tag for this action
+        uses: actions/upload-pages-artifact@v4 # or specific "vX.X.X" version tag for this action
         with:
           path: guide/book/
   deploy:
@@ -312,7 +312,7 @@ jobs:
       matrix:
         rust-version: ['rust:current']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - uses: actions/cache@v4
         with:
           path: |
@@ -345,7 +345,7 @@ jobs:
           path: |
             ~/.cache/sidekick
           key: ${{ github.job }}-${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - name: Setup Rust ${{ matrix.rust-version }}
         run: |
           set -e
@@ -357,7 +357,7 @@ jobs:
       - name: Display rustc version
         run: rustup show active-toolchain -v
       - name: Setup Go ${{ matrix.go-version }}
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ fromJson(env.GHA_GO_VERSIONS)[matrix.go-version] }}
       - name: Install protoc
